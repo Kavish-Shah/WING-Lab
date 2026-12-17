@@ -5,6 +5,8 @@ import os
 import pathlib
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+
 if sys.platform == 'linux':                    # EGL is Linux-only; macOS picks its native GL
     os.environ.setdefault('MUJOCO_GL', 'egl')
     os.environ.setdefault('PYOPENGL_PLATFORM', 'egl')
@@ -40,6 +42,7 @@ from so101_nexus.mujoco.pick_and_place import PickAndPlaceEnv, PickAndPlaceConfi
 from so101_nexus.objects import CubeObject
 
 from molmoact2_so101_sim import realism
+from eval.detectors import TrajRecorder
 import gymnasium as gym
 
 class EncoderOffset(gym.Wrapper):
@@ -171,7 +174,7 @@ def act_to_sim(a):
     return np.clip(np.concatenate([arm, [grip]]).astype(np.float32), lo, hi)
 
 
-def rollout(pol, pre, post, seed, frames=None, max_pol=360, delta=False, min_reach=0.23, max_reach=0.27):
+def rollout(pol, pre, post, seed, frames=None, rec=None, max_pol=360, delta=False, min_reach=0.23, max_reach=0.27):
     torch.manual_seed(1000)
     torch.cuda.manual_seed_all(1000)
     obs, _ = env.reset(seed=seed)
@@ -209,6 +212,8 @@ def rollout(pol, pre, post, seed, frames=None, max_pol=360, delta=False, min_rea
             q = act_to_sim(a)
         for _ in range(SUB):
             obs, _r, term, _t2, info = env.step(q)
+            if rec is not None:
+                rec.tick(env)
             if frames is not None:
                 frames.append(np.ascontiguousarray(obs['overhead_camera']).astype(np.uint8))
             lh = float(info.get('lift_height', 0))
@@ -256,6 +261,10 @@ def main():
     ap.add_argument('--min-reach', type=float, default=0.23, help='minimum cube reach distance')
     ap.add_argument('--max-reach', type=float, default=0.27, help='maximum cube reach distance')
     ap.add_argument('--count', type=int, default=30, help='number of episodes to score')
+    ap.add_argument('--save-traj', action='store_true',
+                    help='save per-step joint/cube .npz trajectory per episode for external observer')
+    ap.add_argument('--traj-dir', default=None,
+                    help='directory for trajectory .npz files (defaults to --out)')
     args = ap.parse_args()
     
     global env
@@ -276,7 +285,10 @@ def main():
 
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    meta = LeRobotDatasetMetadata(args.dataset_repo_id, root=args.dataset_root)
+    traj_out = pathlib.Path(args.traj_dir) if args.traj_dir else out
+    if args.save_traj:
+        traj_out.mkdir(parents=True, exist_ok=True)
+    meta = LeRobotDatasetMetadata(args.dataset_repo_id, root=args.dataset_root) if args.policy == 'zeroshot' else None
     print(f'loading policy: {args.policy}')
     pol, pre, post = build_policy(args.policy, meta, control_mode=args.control_mode,
                                   n_action_steps=args.n_action_steps)
@@ -284,12 +296,26 @@ def main():
     res = []
     for s in parse_seeds(args.seeds):
         frames = [] if (args.video and (not vseeds or s in vseeds)) else None
-        r = rollout(pol, pre, post, s, frames=frames, max_pol=args.max_pol, delta=args.delta, min_reach=args.min_reach, max_reach=args.max_reach)
+        rec = TrajRecorder() if args.save_traj else None
+        r = rollout(pol, pre, post, s, frames=frames, rec=rec, max_pol=args.max_pol, delta=args.delta, min_reach=args.min_reach, max_reach=args.max_reach)
         if r is None:
             continue
         res.append(r)
         print(f'  seed{s}: grasp={r["grasp"]} lift={r["lift"]:.3f} succ={r["succ"]} '
               f'otd={r["otd"]:.3f} end_grasped={r["end_grasped"]}', flush=True)
+        if rec is not None:
+            rec.save(
+                traj_out / f'traj_{args.tag}_seed{s}.npz',
+                seed=s,
+                policy=str(args.policy),
+                fault_joint=args.fault_joint,
+                delta_deg=float(args.fault_deg),
+                success=bool(r['succ']),
+                grasp=bool(r['grasp']),
+                otd=float(r['otd']),
+                env_dt=float(getattr(env.unwrapped, 'dt', 0.0)),
+                sim_timestep=float(U.model.opt.timestep),
+            )
         if frames:
             imageio.mimwrite(out / f'{args.tag}_seed{s}.mp4', frames, fps=50, codec='libx264',
                              quality=8, macro_block_size=None, pixelformat='yuv420p')

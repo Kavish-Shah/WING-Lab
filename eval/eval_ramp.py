@@ -58,7 +58,7 @@ from so101_nexus.mujoco.pick_and_place import PickAndPlaceConfig, PickAndPlaceEn
 from so101_nexus.objects import CubeObject
 
 from molmoact2_so101_sim import realism
-from eval.detectors import TorqueResidualDetector, KinematicResidualDetector
+from eval.detectors import TorqueResidualDetector, KinematicResidualDetector, TrajRecorder
 
 HALF = 0.015
 SUB = 6
@@ -170,7 +170,7 @@ def act_to_sim(a, lo, hi):
 
 
 def run_ramp_episode(env, wrapper, pol, pre, post, seed, max_pol=360, min_reach=0.23, max_reach=0.27,
-                     torque_det=None, kin_det=None):
+                     torque_det=None, kin_det=None, rec=None):
     torch.manual_seed(1000)
     torch.cuda.manual_seed_all(1000)
     obs, _ = env.reset(seed=seed)
@@ -204,6 +204,8 @@ def run_ramp_episode(env, wrapper, pol, pre, post, seed, max_pol=360, min_reach=
         q = act_to_sim(a, lo, hi)
         for _ in range(SUB):
             obs, _r, term, _t2, info = env.step(q)
+            if rec is not None:
+                rec.tick(wrapper)
             lh = float(info.get('lift_height', 0))
             lifted = max(lifted, lh)
             grasped |= bool(info.get('is_grasped')) or (lh > 0.02)
@@ -250,10 +252,17 @@ def main():
     parser.add_argument('--seed-start', type=int, default=10000, help='Starting seed')
     parser.add_argument('--min-reach', type=float, default=0.23)
     parser.add_argument('--max-reach', type=float, default=0.27)
+    parser.add_argument('--save-traj', action='store_true',
+                        help='save per-step joint/cube .npz trajectory per ramp episode for external observer')
+    parser.add_argument('--traj-dir', default=None,
+                        help='directory for trajectory .npz files (defaults to --out-dir)')
     args = parser.parse_args()
 
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    traj_dir = pathlib.Path(args.traj_dir) if args.traj_dir else out_dir
+    if args.save_traj:
+        traj_dir.mkdir(parents=True, exist_ok=True)
 
     # Initialize Environment
     realism.install()
@@ -334,9 +343,11 @@ def main():
             delta_arr[3] = rad
         wrapper.set_delta(delta_arr)
 
-        res = run_ramp_episode(wrapper, wrapper, pol, pre, post, seed=curr_seed,
+        ep_seed = curr_seed
+        traj_rec = TrajRecorder() if args.save_traj else None
+        res = run_ramp_episode(wrapper, wrapper, pol, pre, post, seed=ep_seed,
                                min_reach=args.min_reach, max_reach=args.max_reach,
-                               torque_det=torque_det, kin_det=kin_det)
+                               torque_det=torque_det, kin_det=kin_det, rec=traj_rec)
         curr_seed += 1
         if res is None:
             continue
@@ -344,6 +355,27 @@ def main():
         scored_episodes += 1
         t_alarm = bool(torque_det.cusum.triggered)
         k_alarm = bool(kin_det.cusum.triggered)
+
+        if traj_rec is not None:
+            traj_rec.save(
+                traj_dir / f"traj_{args.tag}_seed{ep_seed}.npz",
+                seed=ep_seed,
+                episode=scored_episodes,
+                policy=str(args.policy),
+                fault_joint=args.fault_joint,
+                delta_deg=float(deg),
+                success=bool(res['succ']),
+                grasp=bool(res['grasp']),
+                otd=float(res['otd']),
+                env_dt=float(getattr(U, 'dt', 0.0)),
+                sim_timestep=float(U.model.opt.timestep),
+                mean_torque_res=float(res['mean_torque_res']),
+                max_torque_res=float(res['max_torque_res']),
+                torque_alarm=bool(t_alarm),
+                mean_kin_err_m=float(res['mean_kin_err_m']),
+                max_kin_err_m=float(res['max_kin_err_m']),
+                kin_alarm=bool(k_alarm),
+            )
         
         if t_alarm and torque_alarm_ep is None:
             torque_alarm_ep = scored_episodes
@@ -354,6 +386,7 @@ def main():
 
         rec = {
             'episode': scored_episodes,
+            'seed': ep_seed,
             'delta_deg': round(deg, 4),
             'grasp': int(res['grasp']),
             'lift': round(res['lift'], 4),

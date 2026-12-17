@@ -6,7 +6,9 @@
 set -euo pipefail
 
 export PYTHONPATH=.
-export HF_TOKEN=${HF_TOKEN:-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}
+if [ -z "${HF_TOKEN:-}" ]; then
+  echo "Notice: HF_TOKEN is not set in environment; private Hugging Face repos may require 'export HF_TOKEN=...'"
+fi
 
 OUT_DIR="eval_out"
 EPISODES=${1:-50}

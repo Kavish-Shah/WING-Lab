@@ -215,3 +215,32 @@ class ActivationProbeDetector:
         self.predictions.append(pred_deg)
         is_alarm = abs(pred_deg) >= self.alarm_threshold_deg
         return pred_deg, is_alarm
+
+
+class TrajRecorder:
+    """Per-step arm/cube state recorder for the external observer. One .npz per episode."""
+
+    def __init__(self):
+        self.true_q: List[np.ndarray] = []
+        self.rep_q: List[np.ndarray] = []
+        self.obj: List[np.ndarray] = []
+
+    def tick(self, env: Any):
+        U = env.unwrapped
+        q = np.array(U._get_current_qpos(), dtype=np.float64)  # true link angles (rad)
+        self.true_q.append(q)
+        self.rep_q.append(
+            np.array(env.reported_qpos(), dtype=np.float64)
+            if hasattr(env, 'reported_qpos')
+            else q
+        )  # encoder (rad)
+        self.obj.append(np.array(U._get_object_pose()[:7], dtype=np.float64))  # cube pos + quat
+
+    def save(self, path: Any, **meta: Any):
+        np.savez_compressed(
+            path,
+            true_qpos=np.array(self.true_q, dtype=np.float64),
+            reported_qpos=np.array(self.rep_q, dtype=np.float64),
+            object_pose=np.array(self.obj, dtype=np.float64),
+            **meta,
+        )
