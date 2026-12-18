@@ -313,7 +313,7 @@ def main():
                 success=bool(r['succ']),
                 grasp=bool(r['grasp']),
                 otd=float(r['otd']),
-                env_dt=float(getattr(env.unwrapped, 'dt', 0.0)),
+                env_dt=float(getattr(U, 'dt', None) or getattr(U, 'control_dt', None) or 0.0),
                 sim_timestep=float(U.model.opt.timestep),
             )
         if frames:

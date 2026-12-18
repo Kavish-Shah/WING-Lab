@@ -367,7 +367,7 @@ def main():
                 success=bool(res['succ']),
                 grasp=bool(res['grasp']),
                 otd=float(res['otd']),
-                env_dt=float(getattr(U, 'dt', 0.0)),
+                env_dt=float(getattr(U, 'dt', None) or getattr(U, 'control_dt', None) or 0.0),
                 sim_timestep=float(U.model.opt.timestep),
                 mean_torque_res=float(res['mean_torque_res']),
                 max_torque_res=float(res['max_torque_res']),
