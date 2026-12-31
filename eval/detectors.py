@@ -62,6 +62,7 @@ class CUSUMDetector:
         pct = (1.0 - false_alarm_rate) * 100.0
         max_nominal_s = float(np.percentile(s_vals, pct)) if len(s_vals) > 0 else 3.0 * sigma
         self.threshold = max(max_nominal_s * 1.5, 3.0 * sigma)
+        self.reset()
         return self
 
     def update(self, val: float) -> Tuple[bool, float]:

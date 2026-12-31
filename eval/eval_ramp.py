@@ -189,6 +189,10 @@ def run_ramp_episode(env, wrapper, pol, pre, post, seed, max_pol=360, min_reach=
     lifted = 0.0
     torque_residuals = []
     kin_errors = []
+    if torque_det is not None:
+        torque_det.reset()
+    if kin_det is not None:
+        kin_det.reset()
 
     for t in range(max_pol):
         batch = obs_to_batch(obs)
@@ -234,6 +238,8 @@ def run_ramp_episode(env, wrapper, pol, pre, post, seed, max_pol=360, min_reach=
         'max_torque_res': float(np.max(torque_residuals)) if torque_residuals else 0.0,
         'mean_kin_err_m': float(np.mean(kin_errors)) if kin_errors else 0.0,
         'max_kin_err_m': float(np.max(kin_errors)) if kin_errors else 0.0,
+        'step_torque_res': torque_residuals,
+        'step_kin_err_m': kin_errors,
     }
 
 
@@ -292,7 +298,7 @@ def main():
     print(f'Loading policy: {args.policy}')
     pol, pre, post = build_policy(args.policy, meta)
 
-    # Calibrate detectors on first 5 nominal seeds (delta=0)
+    # Calibrate detectors on first 5 nominal seeds (delta=0) using per-step residuals
     print(">>> Calibrating detectors on nominal baseline...", flush=True)
     calib_torques = []
     calib_kins = []
@@ -305,8 +311,8 @@ def main():
                                torque_det=torque_det, kin_det=kin_det)
         curr_seed += 1
         if res is not None:
-            calib_torques.append(res['mean_torque_res'])
-            calib_kins.append(res['mean_kin_err_m'])
+            calib_torques.extend(res['step_torque_res'])
+            calib_kins.extend(res['step_kin_err_m'])
             calib_count += 1
             print(f"Calibration [{calib_count}/5] seed={curr_seed-1}: torque={res['mean_torque_res']:.3f}, kin={res['mean_kin_err_m']:.4f}m", flush=True)
 
@@ -375,6 +381,8 @@ def main():
                 mean_kin_err_m=float(res['mean_kin_err_m']),
                 max_kin_err_m=float(res['max_kin_err_m']),
                 kin_alarm=bool(k_alarm),
+                step_torque_res=np.array(res['step_torque_res'], dtype=np.float64),
+                step_kin_err_m=np.array(res['step_kin_err_m'], dtype=np.float64),
             )
         
         if t_alarm and torque_alarm_ep is None:
